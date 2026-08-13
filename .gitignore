@@ -1,0 +1,30 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# C extensions and build artifacts
+*.so
+*.dylib
+*.dll
+*.o
+*.a
+*.obj
+build/
+dist/
+*.egg-info/
+.eggs/
+
+# Virtual Environments
+.venv/
+venv/
+ENV/
+env/
+
+# IDE and Editor files
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
