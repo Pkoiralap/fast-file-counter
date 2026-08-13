@@ -332,7 +332,101 @@ stats = fastcount.count_files(
 | `progress` | `bool` | `False` | When `True`, a background thread logs progress to stdout/stderr every 5 seconds. |
 | `list` | `bool` | `False` | When `True`, streams discovered paths to stdout (`fd 1`). |
 | `output_file` | `str` | `None` | Path to save discovered paths to disk with 64KB buffered writes. |
-| `type` | `str` | `"f"` | Entry filter: `"f"` (files only, default), `"d"` (folders only), or `"all"`. |
+| `type` | `str` | `"f"` | Entry filter: `"f"` (files only, default), `"d"` (folders only), `"all"`, or `"tagged"`. |
+
+---
+
+## Directory Comparison Tool (`compare_files.py`)
+
+A high-speed directory comparison script built on top of `fastcount`. It scans source and destination directory trees in parallel, performs set-difference analysis on relative paths, prints summary statistics, and outputs a comprehensive list of missing and extra items.
+
+### Features
+- **Parallel Scanning:** Scans both `SRC` and `DEST` trees using multi-threaded `fastcount` kernel calls.
+- **Categorized Breakdown:** Tracks differences across files, folders, and grand totals.
+- **Comprehensive Diffs:** Lists items in SRC missing from DEST, and extra items in DEST not in SRC.
+- **Export Lists:** Optional `--save-diffs` flag to save `missing_from_dest.txt`, `extra_in_dest.txt`, `in_both.txt`, and summary reports.
+
+### Usage
+
+```text
+usage: compare_files.py [-h] [-t THREADS] [-o OWNER] [-p] [-file | -all | -dir]
+                        [-s SAVE_DIFFS] [-m MAX_DISPLAY]
+                        src dest
+
+positional arguments:
+  src                   Source directory path (SRC)
+  dest                  Destination directory path (DEST)
+
+options:
+  -h, --help            Show this help message and exit
+  -t THREADS, --threads THREADS
+                        Number of worker threads (default: CPU core count)
+  -o OWNER, --owner OWNER
+                        Optional user ownership filter (username or UID)
+  -p, --progress        Print live progress every 5 seconds during scan
+  -file, --file         Compare files only
+  -all, --all           Compare both files and folders (default)
+  -dir, --dir           Compare folders/directories only
+  -s, --save-diffs DIR  Save full difference lists to text files in specified directory
+  -m, --max-display N   Max difference lines to print to terminal (default: 100, 0 for all)
+```
+
+### Examples
+
+#### 1. Compare Two Directories
+```bash
+python3 compare_files.py /mnt/data_source /mnt/data_backup
+```
+
+#### 2. Compare and Save Difference Lists to Disk
+```bash
+python3 compare_files.py /mnt/src /mnt/dest --save-diffs ./diff_reports -p
+```
+
+*Example Output:*
+```text
+[1/3] Scanning Source (SRC): /mnt/src ...
+      Found 125,400 items (110,000 files, 15,400 folders) in 0.220s
+
+[2/3] Scanning Destination (DEST): /mnt/dest ...
+      Found 125,350 items (109,970 files, 15,380 folders) in 0.232s
+
+[3/3] Comparing relative directory structures ...
+
+================================================================================
+DIRECTORY COMPARISON SUMMARY
+================================================================================
+  Source (SRC):       /mnt/src
+  Destination (DEST): /mnt/dest
+  Elapsed Time:       0.455s (SRC: 0.220s, DEST: 0.232s, Compare: 0.003s)
+--------------------------------------------------------------------------------
+  Category                                Total        Files      Folders
+--------------------------------------------------------------------------------
+  Total in SRC                          125,400      110,000       15,400
+  Total in DEST                         125,350      109,970       15,380
+  Present in BOTH (Matching)            125,300      109,950       15,350
+  In SRC, NOT in DEST (Missing)             100           50           50
+  In DEST, NOT in SRC (Extra)                50           20           30
+================================================================================
+
+[Saved Lists to './diff_reports']
+  - Missing from DEST: ./diff_reports/missing_from_dest.txt (100 lines)
+  - Extra in DEST:     ./diff_reports/extra_in_dest.txt (50 lines)
+  - Present in BOTH:   ./diff_reports/in_both.txt (125,300 lines)
+  - Summary Report:    ./diff_reports/summary.txt
+
+COMPREHENSIVE DIFFERENCE LIST
+================================================================================
+
+[+] In SRC but MISSING from DEST (100 items):
+    [FOLDER] logs/2026-08/
+    [FILE  ] documents/report_final.pdf
+    [FILE  ] images/cat1.png
+
+[-] In DEST but NOT in SRC (Extra in DEST) (50 items):
+    [FOLDER] temp/old_cache/
+    [FILE  ] temp/cache.tmp
+```
 
 ---
 
