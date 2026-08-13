@@ -2,10 +2,30 @@
 
 A blazing-fast, multithreaded recursive directory traversal and file counting tool written in C with a Python interface. It is designed to scan large filesystems (millions of files across NVMe, SSD, HDD, APFS, NFS, or Lustre storage) with minimal overhead by interfacing directly with low-level kernel system calls and native multi-core worker threads.
 
-Supports **Linux** (via direct `SYS_getdents64` bulk kernel reads) and **macOS / BSD** (via multi-threaded `d_type` directory streams).
+Calling it just fast is an understatement. Here is an example of it counting almost 10Mil files in just over 30s.
+```
+(.venv) prasannakoirala@Prasannas-MacBook-Pro-258 fast_file_count % python fastcount.py / -t 8 -p 
+[Progress] Counted 1662063 entries (1339003 files, 323060 folders) [332412 entries/sec]
+[Progress] Counted 3102507 entries (2558820 files, 543687 folders) [288088 entries/sec]
+[Progress] Counted 4546325 entries (3827583 files, 718742 folders) [288763 entries/sec]
+[Progress] Counted 5983603 entries (5106868 files, 876735 folders) [287455 entries/sec]
+[Progress] Counted 7250787 entries (6231526 files, 1019261 folders) [253436 entries/sec]
+[Progress] Counted 8375269 entries (7230132 files, 1145137 folders) [224896 entries/sec]
+[Progress] Counted 9418223 entries (8039887 files, 1378336 folders) [208590 entries/sec]
+
+Final Count:
+  Files:   8,284,344
+  Folders: 1,428,772
+  Total:   9,713,116 entries in 36.356 seconds (267,165 entries/sec)
+```
+
+Supports Linux (via direct `SYS_getdents64` bulk kernel reads) and macOS / BSD (via multi-threaded `d_type` directory streams).
+Doesn't support windows yet because I can't test it on windows. 
 
 ---
-
+---
+AI GENERATED
+---
 ## Table of Contents
 
 - [Features](#features)
