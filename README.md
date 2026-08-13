@@ -194,9 +194,9 @@ The repository includes a Python CLI wrapper `fastcount.py`.
 ### Command-Line Options
 
 ```text
-usage: fastcount.py [-h] [-t THREADS] [-o OWNER] [-p] path
+usage: fastcount.py [-h] [-t THREADS] [-o OWNER] [-p] [-l] [-O OUTPUT] path
 
-Blazing fast recursive file counter using parallel getdents64 / multithreaded dirent.
+Blazing fast recursive file counter and finder using parallel getdents64 / multithreaded dirent.
 
 positional arguments:
   path                  Target directory folder to traverse
@@ -204,10 +204,13 @@ positional arguments:
 options:
   -h, --help            Show this help message and exit
   -t THREADS, --threads THREADS
-                        Number of worker threads (default: 16)
+                        Number of worker threads (default: CPU core count)
   -o OWNER, --owner OWNER
                         Optional user ownership filter (username or numeric UID)
   -p, --progress        Print live progress every 5 seconds
+  -l, --list            Dump all discovered file paths to stdout (like find)
+  -O OUTPUT, --output OUTPUT
+                        Save dumped file paths directly to specified file
 ```
 
 ---
@@ -220,10 +223,10 @@ Count all files and directories in a directory:
 python3 fastcount.py /var/log
 ```
 
-#### 2. High-Performance Scan with 16-32 Threads and Live Progress
+#### 2. High-Performance Scan with Progress
 Scan large datasets or fast NVMe / multi-disk arrays:
 ```bash
-python3 fastcount.py /data/dataset -t 32 -p
+python3 fastcount.py /data/dataset -t 16 -p
 ```
 *Output Example:*
 ```text
@@ -236,22 +239,32 @@ Final Count:
   Total:   2,778,214 entries in 10.009 seconds (277,571 entries/sec)
 ```
 
-#### 3. Filter by Username
-Count only files owned by a specific user:
+#### 3. Dump File Paths to Stdout (Like `find`)
+Stream all paths to stdout for processing or piping:
 ```bash
-python3 fastcount.py /srv/storage -o www-data -p
+# Pipe directly to tools like grep, xargs, or wc
+python3 fastcount.py /data -l | grep "\.parquet$"
+
+# Redirect paths to file (summary goes to stderr)
+python3 fastcount.py /data -l > filelist.txt
 ```
 
-#### 4. Filter by Numeric UID
-Count files belonging to UID `1001`:
+#### 4. High-Speed Parallel File Dump to a File
+Directly stream all discovered paths into an output file with buffered writes:
 ```bash
-python3 fastcount.py /home -o 1001
+python3 fastcount.py /data -O /tmp/all_files.txt -p
 ```
 
-#### 5. Scanning Root or Protected Directories
+#### 5. Filter by Username or UID
+Count and list only files owned by a specific user:
+```bash
+python3 fastcount.py /srv/storage -o www-data -O www_files.txt
+```
+
+#### 6. Scanning Root or Protected Directories
 When scanning system-wide mounts with restricted directories, run with `sudo`:
 ```bash
-sudo python3 fastcount.py / -t 32 -p
+sudo python3 fastcount.py / -t 16 -p
 ```
 
 ---
@@ -263,20 +276,19 @@ You can import and use `fastcount` directly in your Python applications:
 ```python
 import fastcount
 
-# Basic usage
+# Basic count
 stats = fastcount.count_files("/path/to/directory")
 print(f"Files:   {stats['files']:,}")
 print(f"Folders: {stats['dirs']:,}")
 print(f"Total:   {stats['total']:,}")
 
-# Advanced usage with parameters
+# Dump paths directly to a file
 stats = fastcount.count_files(
     path="/data/datasets",
-    threads=32,       # Number of worker threads (default: 16)
-    uid=1000,         # Filter by numeric UID (-1 for all users)
-    progress=True     # Print throughput progress every 5s
+    threads=16,
+    uid=1000,
+    output_file="/tmp/dataset_manifest.txt"
 )
-print(f"Total counted: {stats['total']:,}")
 ```
 
 ### Return Value
@@ -297,7 +309,9 @@ print(f"Total counted: {stats['total']:,}")
 | `path` | `str` | *Required* | Absolute or relative root directory path to scan. |
 | `threads` | `int` | `16` | Number of worker threads spawned in the thread pool. |
 | `uid` | `int` | `-1` | Filter by user ID. Pass `-1` (or omit) to disable filtering. |
-| `progress` | `bool` | `False` | When `True`, a background thread logs progress to stdout every 5 seconds. |
+| `progress` | `bool` | `False` | When `True`, a background thread logs progress to stdout/stderr every 5 seconds. |
+| `list` | `bool` | `False` | When `True`, streams all discovered paths to stdout (`fd 1`). |
+| `output_file` | `str` | `None` | Path to save all discovered paths to disk with 64KB buffered writes. |
 
 ---
 

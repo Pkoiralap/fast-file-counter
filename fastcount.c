@@ -28,6 +28,7 @@ struct linux_dirent64 {
 #endif
 
 #define INITIAL_QUEUE_CAPACITY 262144
+#define THREAD_BUF_SIZE (64 * 1024)
 
 typedef struct {
     char *path;
@@ -45,15 +46,23 @@ typedef struct {
     pthread_cond_t cond;
 } WorkQueue;
 
+typedef struct {
+    char buf[THREAD_BUF_SIZE];
+    int len;
+} ThreadWriteBuf;
+
 WorkQueue g_queue;
 atomic_long g_total_files = 0;
 atomic_long g_total_dirs = 0;
 uid_t g_target_uid = (uid_t)-1;
 int g_num_threads = 1;
 int g_show_progress = 0;
+int g_list_mode = 0;
+int g_out_fd = -1;
 atomic_int g_done = 0;
 pthread_mutex_t g_prog_lock = PTHREAD_MUTEX_INITIALIZER;
 pthread_cond_t g_prog_cond = PTHREAD_COND_INITIALIZER;
+pthread_mutex_t g_out_lock = PTHREAD_MUTEX_INITIALIZER;
 
 void queue_init(WorkQueue *q, int initial_capacity) {
     q->capacity = initial_capacity;
@@ -132,7 +141,39 @@ void queue_worker_done(WorkQueue *q) {
     pthread_mutex_unlock(&q->lock);
 }
 
-void process_dir(const char *dir_path) {
+static void flush_write_buf(ThreadWriteBuf *tb) {
+    if (tb->len > 0 && g_out_fd >= 0) {
+        pthread_mutex_lock(&g_out_lock);
+        ssize_t written = 0;
+        while (written < tb->len) {
+            ssize_t res = write(g_out_fd, tb->buf + written, tb->len - written);
+            if (res <= 0) break;
+            written += res;
+        }
+        pthread_mutex_unlock(&g_out_lock);
+        tb->len = 0;
+    }
+}
+
+static inline void write_path(ThreadWriteBuf *tb, const char *path) {
+    if (!g_list_mode) return;
+    size_t path_len = strlen(path);
+    if (tb->len + path_len + 1 >= THREAD_BUF_SIZE) {
+        flush_write_buf(tb);
+    }
+    if (path_len + 1 >= THREAD_BUF_SIZE) {
+        pthread_mutex_lock(&g_out_lock);
+        write(g_out_fd, path, path_len);
+        write(g_out_fd, "\n", 1);
+        pthread_mutex_unlock(&g_out_lock);
+        return;
+    }
+    memcpy(tb->buf + tb->len, path, path_len);
+    tb->len += path_len;
+    tb->buf[tb->len++] = '\n';
+}
+
+void process_dir(const char *dir_path, ThreadWriteBuf *tb) {
 #ifdef __linux__
     int dir_fd = open(dir_path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (dir_fd < 0) return; // Skip unreadable directories gracefully
@@ -163,11 +204,12 @@ void process_dir(const char *dir_path) {
                 }
             }
 
+            char child_path[4096];
+            snprintf(child_path, sizeof(child_path), "%s/%s", 
+                     strcmp(dir_path, "/") == 0 ? "" : dir_path, d->d_name);
+
             // Construct full path for child directory queuing
             if (is_dir) {
-                char child_path[4096];
-                snprintf(child_path, sizeof(child_path), "%s/%s", 
-                         strcmp(dir_path, "/") == 0 ? "" : dir_path, d->d_name);
                 queue_push(&g_queue, child_path);
             }
 
@@ -187,6 +229,8 @@ void process_dir(const char *dir_path) {
             } else {
                 atomic_fetch_add(&g_total_files, 1);
             }
+
+            write_path(tb, child_path);
         }
     }
 
@@ -214,11 +258,12 @@ void process_dir(const char *dir_path) {
             }
         }
 
+        char child_path[4096];
+        snprintf(child_path, sizeof(child_path), "%s/%s", 
+                 strcmp(dir_path, "/") == 0 ? "" : dir_path, entry->d_name);
+
         // Construct full path for child directory queuing
         if (is_dir) {
-            char child_path[4096];
-            snprintf(child_path, sizeof(child_path), "%s/%s", 
-                     strcmp(dir_path, "/") == 0 ? "" : dir_path, entry->d_name);
             queue_push(&g_queue, child_path);
         }
 
@@ -238,6 +283,8 @@ void process_dir(const char *dir_path) {
         } else {
             atomic_fetch_add(&g_total_files, 1);
         }
+
+        write_path(tb, child_path);
     }
 
     closedir(dir);
@@ -245,18 +292,25 @@ void process_dir(const char *dir_path) {
 }
 
 void* worker_thread(void* arg) {
+    ThreadWriteBuf tb;
+    tb.len = 0;
+
     char *dir_path;
     while (queue_pop(&g_queue, &dir_path)) {
-        process_dir(dir_path);
+        process_dir(dir_path, &tb);
         free(dir_path);
         queue_worker_done(&g_queue);
     }
+
+    flush_write_buf(&tb);
     return NULL;
 }
 
 void* progress_thread(void* arg) {
     long last_count = 0;
     struct timespec ts;
+    FILE *prog_stream = (g_list_mode && g_out_fd == STDOUT_FILENO) ? stderr : stdout;
+
     while (1) {
         pthread_mutex_lock(&g_prog_lock);
         clock_gettime(CLOCK_REALTIME, &ts);
@@ -273,9 +327,9 @@ void* progress_thread(void* arg) {
         long diff = current_total - last_count;
         double rate = diff / 5.0;
 
-        printf("[Progress] Counted %ld entries (%ld files, %ld folders) [%ld entries/sec]\n", 
+        fprintf(prog_stream, "[Progress] Counted %ld entries (%ld files, %ld folders) [%ld entries/sec]\n", 
                current_total, current_files, current_dirs, (long)rate);
-        fflush(stdout);
+        fflush(prog_stream);
 
         last_count = current_total;
     }
@@ -287,10 +341,12 @@ static PyObject* py_count_files(PyObject* self, PyObject* args, PyObject* keywds
     int num_threads = 16;
     long target_uid = -1;
     int show_progress = 0;
+    int list_files = 0;
+    const char* output_file = NULL;
 
-    static char *kwlist[] = {"path", "threads", "uid", "progress", NULL};
+    static char *kwlist[] = {"path", "threads", "uid", "progress", "list", "output_file", NULL};
 
-    if (!PyArg_ParseTupleAndKeywords(args, keywds, "s|ilp", kwlist, &path, &num_threads, &target_uid, &show_progress)) {
+    if (!PyArg_ParseTupleAndKeywords(args, keywds, "s|ilppz", kwlist, &path, &num_threads, &target_uid, &show_progress, &list_files, &output_file)) {
         return NULL;
     }
 
@@ -308,6 +364,31 @@ static PyObject* py_count_files(PyObject* self, PyObject* args, PyObject* keywds
 #endif
     }
 
+    int close_fd_on_exit = 0;
+    if (output_file != NULL && strlen(output_file) > 0) {
+        if (strcmp(output_file, "-") == 0) {
+            g_out_fd = STDOUT_FILENO;
+            g_list_mode = 1;
+            close_fd_on_exit = 0;
+        } else {
+            g_out_fd = open(output_file, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+            if (g_out_fd < 0) {
+                PyErr_SetFromErrno(PyExc_OSError);
+                return NULL;
+            }
+            g_list_mode = 1;
+            close_fd_on_exit = 1;
+        }
+    } else if (list_files) {
+        g_out_fd = STDOUT_FILENO;
+        g_list_mode = 1;
+        close_fd_on_exit = 0;
+    } else {
+        g_out_fd = -1;
+        g_list_mode = 0;
+        close_fd_on_exit = 0;
+    }
+
     g_num_threads = num_threads > 0 ? num_threads : 1;
     g_target_uid = (uid_t)target_uid;
     g_show_progress = show_progress;
@@ -317,6 +398,27 @@ static PyObject* py_count_files(PyObject* self, PyObject* args, PyObject* keywds
 
     queue_init(&g_queue, INITIAL_QUEUE_CAPACITY);
     queue_push(&g_queue, path);
+
+    // If listing, write the root directory entry if it passes UID filter
+    if (g_list_mode) {
+        int include_root = 1;
+        if (g_target_uid != (uid_t)-1) {
+            struct stat st;
+            if (lstat(path, &st) == 0) {
+                if (st.st_uid != g_target_uid) {
+                    include_root = 0;
+                }
+            } else {
+                include_root = 0;
+            }
+        }
+        if (include_root) {
+            pthread_mutex_lock(&g_out_lock);
+            write(g_out_fd, path, strlen(path));
+            write(g_out_fd, "\n", 1);
+            pthread_mutex_unlock(&g_out_lock);
+        }
+    }
 
     Py_BEGIN_ALLOW_THREADS
 
@@ -347,6 +449,11 @@ static PyObject* py_count_files(PyObject* self, PyObject* args, PyObject* keywds
 
     queue_free(&g_queue);
 
+    if (close_fd_on_exit && g_out_fd >= 0) {
+        close(g_out_fd);
+        g_out_fd = -1;
+    }
+
     long total_files = atomic_load(&g_total_files);
     long total_dirs = atomic_load(&g_total_dirs);
     long total_entries = total_files + total_dirs;
@@ -360,7 +467,7 @@ static PyObject* py_count_files(PyObject* self, PyObject* args, PyObject* keywds
 }
 
 static PyMethodDef FastCountMethods[] = {
-    {"count_files", (PyCFunction)py_count_files, METH_VARARGS | METH_KEYWORDS, "Parallel recursive file count"},
+    {"count_files", (PyCFunction)py_count_files, METH_VARARGS | METH_KEYWORDS, "Parallel recursive file count and path dumper"},
     {NULL, NULL, 0, NULL}
 };
 
