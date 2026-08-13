@@ -21,6 +21,12 @@ venv/
 ENV/
 env/
 
+# Output dumps and logs
+filelist.txt
+*.txt
+*.dump
+*.log
+
 # IDE and Editor files
 .DS_Store
 .idea/

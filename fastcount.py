@@ -30,8 +30,33 @@ def main():
     parser.add_argument("-t", "--threads", type=int, default=default_threads, help=f"Number of worker threads (default: {default_threads} on this machine)")
     parser.add_argument("-o", "--owner", type=str, default=None, help="Optional user ownership filter (username or UID)")
     parser.add_argument("-p", "--progress", action="store_true", help="Print progress every 5 seconds")
-    parser.add_argument("-l", "--list", action="store_true", help="Dump all discovered file paths to stdout (like find)")
-    parser.add_argument("-O", "--output", type=str, default=None, help="Save dumped file paths to specified file")
+    parser.add_argument("-l", "--list", action="store_true", help="Dump discovered paths to stdout (like find)")
+    parser.add_argument("-O", "--output", type=str, default=None, help="Save dumped paths to specified file")
+
+    # Options to use with -l or -O
+    type_group = parser.add_mutually_exclusive_group()
+    type_group.add_argument(
+        "--file", "--files", "-file", "-files",
+        dest="type",
+        action="store_const",
+        const="f",
+        help="Dump files only when listing (default)"
+    )
+    type_group.add_argument(
+        "--all", "-all", "-a",
+        dest="type",
+        action="store_const",
+        const="all",
+        help="Dump all entries (files + folders) when listing"
+    )
+    type_group.add_argument(
+        "--dir", "--dirs", "-dir", "-dirs", "--folders",
+        dest="type",
+        action="store_const",
+        const="d",
+        help="Dump folders/directories only when listing"
+    )
+    parser.set_defaults(type="f")
 
     args = parser.parse_args()
 
@@ -48,7 +73,8 @@ def main():
         uid=uid,
         progress=args.progress,
         list=list_files,
-        output_file=output_file
+        output_file=output_file,
+        type=args.type
     )
     elapsed = time.perf_counter() - start_time
 

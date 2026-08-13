@@ -58,6 +58,7 @@ uid_t g_target_uid = (uid_t)-1;
 int g_num_threads = 1;
 int g_show_progress = 0;
 int g_list_mode = 0;
+int g_dump_type = 0; // 0 = files only (default), 1 = directories only, 2 = all
 int g_out_fd = -1;
 atomic_int g_done = 0;
 pthread_mutex_t g_prog_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -230,7 +231,12 @@ void process_dir(const char *dir_path, ThreadWriteBuf *tb) {
                 atomic_fetch_add(&g_total_files, 1);
             }
 
-            write_path(tb, child_path);
+            if (g_list_mode) {
+                if ((!is_dir && (g_dump_type == 0 || g_dump_type == 2)) ||
+                    (is_dir && (g_dump_type == 1 || g_dump_type == 2))) {
+                    write_path(tb, child_path);
+                }
+            }
         }
     }
 
@@ -284,7 +290,12 @@ void process_dir(const char *dir_path, ThreadWriteBuf *tb) {
             atomic_fetch_add(&g_total_files, 1);
         }
 
-        write_path(tb, child_path);
+        if (g_list_mode) {
+            if ((!is_dir && (g_dump_type == 0 || g_dump_type == 2)) ||
+                (is_dir && (g_dump_type == 1 || g_dump_type == 2))) {
+                write_path(tb, child_path);
+            }
+        }
     }
 
     closedir(dir);
@@ -343,10 +354,23 @@ static PyObject* py_count_files(PyObject* self, PyObject* args, PyObject* keywds
     int show_progress = 0;
     int list_files = 0;
     const char* output_file = NULL;
+    const char* type_str = NULL;
 
-    static char *kwlist[] = {"path", "threads", "uid", "progress", "list", "output_file", NULL};
+    static char *kwlist[] = {"path", "threads", "uid", "progress", "list", "output_file", "type", NULL};
 
-    if (!PyArg_ParseTupleAndKeywords(args, keywds, "s|ilppz", kwlist, &path, &num_threads, &target_uid, &show_progress, &list_files, &output_file)) {
+    if (!PyArg_ParseTupleAndKeywords(args, keywds, "s|ilppzz", kwlist, &path, &num_threads, &target_uid, &show_progress, &list_files, &output_file, &type_str)) {
+        return NULL;
+    }
+
+    // Determine dump type: 0 = files only (default), 1 = directories only, 2 = all
+    if (type_str == NULL || strcmp(type_str, "f") == 0 || strcmp(type_str, "file") == 0 || strcmp(type_str, "files") == 0) {
+        g_dump_type = 0;
+    } else if (strcmp(type_str, "d") == 0 || strcmp(type_str, "dir") == 0 || strcmp(type_str, "dirs") == 0 || strcmp(type_str, "folders") == 0) {
+        g_dump_type = 1;
+    } else if (strcmp(type_str, "all") == 0 || strcmp(type_str, "a") == 0) {
+        g_dump_type = 2;
+    } else {
+        PyErr_SetString(PyExc_ValueError, "Invalid type option. Choose 'f' (files), 'd' (folders), or 'all'.");
         return NULL;
     }
 
@@ -399,8 +423,8 @@ static PyObject* py_count_files(PyObject* self, PyObject* args, PyObject* keywds
     queue_init(&g_queue, INITIAL_QUEUE_CAPACITY);
     queue_push(&g_queue, path);
 
-    // If listing, write the root directory entry if it passes UID filter
-    if (g_list_mode) {
+    // If listing and dump_type includes directories, write the root directory entry
+    if (g_list_mode && (g_dump_type == 1 || g_dump_type == 2)) {
         int include_root = 1;
         if (g_target_uid != (uid_t)-1) {
             struct stat st;
