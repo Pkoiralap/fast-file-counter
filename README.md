@@ -350,6 +350,7 @@ A high-speed directory comparison script built on top of `fastcount`. It scans s
 
 ```text
 usage: compare_files.py [-h] [-t THREADS] [-o OWNER] [-p] [-file | -all | -dir]
+                        [-i IGNORE] [--src-ignore SRC_IGNORE] [--dst-ignore DST_IGNORE]
                         [-s SAVE_DIFFS] [-m MAX_DISPLAY]
                         src dest
 
@@ -367,6 +368,9 @@ options:
   -file, --file         Compare files only
   -all, --all           Compare both files and folders (default)
   -dir, --dir           Compare folders/directories only
+  -i, --ignore PATTERNS Comma-separated wildcard patterns ignored in both SRC and DEST
+  --src-ignore PATTERNS Comma-separated wildcard patterns ignored only in SRC
+  --dst-ignore PATTERNS Comma-separated wildcard patterns ignored only in DEST
   -s, --save-diffs DIR  Save full difference lists to text files in specified directory
   -m, --max-display N   Max difference lines to print to terminal (default: 100, 0 for all)
 ```
@@ -378,7 +382,19 @@ options:
 python3 compare_files.py /mnt/data_source /mnt/data_backup
 ```
 
-#### 2. Compare and Save Difference Lists to Disk
+#### 2. Ignore Specific Files & Folders with Wildcards
+```bash
+# Ignore temporary files, specific paths, and folders matching wildcards:
+python3 compare_files.py /mnt/src /mnt/dest \
+    --src-ignore "/path/*/this,*.tmp,*cache*" \
+    --dst-ignore "*/backup/*,.DS_Store" \
+    -p
+
+# Apply global ignore to both SRC and DEST:
+python3 compare_files.py /mnt/src /mnt/dest -i "*.log,*.tmp,.git,node_modules"
+```
+
+#### 3. Compare and Save Difference Lists to Disk
 ```bash
 python3 compare_files.py /mnt/src /mnt/dest --save-diffs ./diff_reports -p
 ```
@@ -386,10 +402,12 @@ python3 compare_files.py /mnt/src /mnt/dest --save-diffs ./diff_reports -p
 *Example Output:*
 ```text
 [1/3] Scanning Source (SRC): /mnt/src ...
-      Found 125,400 items (110,000 files, 15,400 folders) in 0.220s
+      Ignore filters: *.tmp, */cache/*
+      Found 125,400 items (110,000 files, 15,400 folders, 420 ignored) in 0.220s
 
 [2/3] Scanning Destination (DEST): /mnt/dest ...
-      Found 125,350 items (109,970 files, 15,380 folders) in 0.232s
+      Ignore filters: *.tmp, .git
+      Found 125,350 items (109,970 files, 15,380 folders, 1,200 ignored) in 0.232s
 
 [3/3] Comparing relative directory structures ...
 
@@ -397,7 +415,9 @@ python3 compare_files.py /mnt/src /mnt/dest --save-diffs ./diff_reports -p
 DIRECTORY COMPARISON SUMMARY
 ================================================================================
   Source (SRC):       /mnt/src
+    - Ignored:        *.tmp, */cache/* (420 items skipped)
   Destination (DEST): /mnt/dest
+    - Ignored:        *.tmp, .git (1,200 items skipped)
   Elapsed Time:       0.455s (SRC: 0.220s, DEST: 0.232s, Compare: 0.003s)
 --------------------------------------------------------------------------------
   Category                                Total        Files      Folders

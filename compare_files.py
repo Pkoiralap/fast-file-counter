@@ -1,11 +1,75 @@
 #!/usr/bin/env python3
 import argparse
+import fnmatch
 import os
 import pwd
 import sys
 import tempfile
 import time
 import fastcount
+
+class PathFilter:
+    """
+    Wildcard path matcher supporting:
+      - File globs (e.g. *.tmp, *.log, *this*)
+      - Path globs (e.g. /path/*/this, */this, data/*)
+      - Directory names (e.g. node_modules, .git, build)
+    """
+    def __init__(self, pattern_strings, root_dir=None):
+        self.patterns = []
+        if isinstance(pattern_strings, str):
+            pattern_strings = [pattern_strings]
+        if pattern_strings:
+            for item in pattern_strings:
+                if item:
+                    for p in item.split(","):
+                        p = p.strip()
+                        if p:
+                            self.patterns.append(p)
+        self.root_dir = os.path.abspath(root_dir) if root_dir else ""
+
+    def __bool__(self):
+        return len(self.patterns) > 0
+
+    def is_ignored(self, rel_path, full_path=None):
+        if not self.patterns:
+            return False
+
+        if full_path is None and self.root_dir:
+            full_path = os.path.join(self.root_dir, rel_path)
+
+        base_name = os.path.basename(rel_path.rstrip("/"))
+        rel_with_slash = "/" + rel_path.lstrip("/")
+        parts = [p for p in rel_path.split("/") if p]
+
+        for pat in self.patterns:
+            clean_pat = pat.strip()
+            # 1. Match relative path directly (e.g. "foo/bar/this" against "*/this" or "*this*")
+            if fnmatch.fnmatch(rel_path, clean_pat) or fnmatch.fnmatch(rel_with_slash, clean_pat):
+                return True
+            
+            # 2. Match basename (e.g. "*.tmp", "*this*")
+            if fnmatch.fnmatch(base_name, clean_pat):
+                return True
+
+            # 3. Match full path (e.g. "/path/*/this")
+            if full_path and fnmatch.fnmatch(full_path, clean_pat):
+                return True
+
+            # 4. Match directory components (e.g. "node_modules", ".git")
+            if any(fnmatch.fnmatch(part, clean_pat) for part in parts):
+                return True
+
+            # 5. Match directory prefix (e.g. "build/*" or "build")
+            trimmed_pat = clean_pat.rstrip("/*")
+            if trimmed_pat and (rel_path == trimmed_pat or rel_path.startswith(trimmed_pat + "/")):
+                return True
+
+        return False
+
+    def summary(self):
+        return ", ".join(self.patterns) if self.patterns else "None"
+
 
 def resolve_uid(owner_str):
     if owner_str is None:
@@ -20,10 +84,10 @@ def resolve_uid(owner_str):
         print(f"Error: User '{owner_str}' not found on system.", file=sys.stderr)
         sys.exit(1)
 
-def scan_directory(dir_path, threads, uid, progress_flag, mode="all"):
+def scan_directory(dir_path, threads, uid, progress_flag, mode="all", path_filter=None):
     """
-    Scans a directory using fastcount C-extension and returns (files_set, dirs_set, stats, scan_time)
-    with relative paths.
+    Scans a directory using fastcount C-extension and returns:
+    (files_set, dirs_set, stats, scan_time, ignored_count)
     """
     normalized_root = os.path.abspath(os.path.expanduser(dir_path))
     if not os.path.isdir(normalized_root):
@@ -49,6 +113,7 @@ def scan_directory(dir_path, threads, uid, progress_flag, mode="all"):
 
     files_set = set()
     dirs_set = set()
+    ignored_count = 0
 
     with open(tmp_name, "r", encoding="utf-8", errors="replace", buffering=2*1024*1024) as f:
         for line in f:
@@ -64,6 +129,10 @@ def scan_directory(dir_path, threads, uid, progress_flag, mode="all"):
                 else:
                     rel_path = raw_path
 
+                if path_filter and path_filter.is_ignored(rel_path, raw_path):
+                    ignored_count += 1
+                    continue
+
                 if tag == 'F' and mode in ("all", "f"):
                     files_set.add(rel_path)
                 elif tag == 'D' and mode in ("all", "d"):
@@ -74,14 +143,14 @@ def scan_directory(dir_path, threads, uid, progress_flag, mode="all"):
     except OSError:
         pass
 
-    return files_set, dirs_set, stats, scan_time
+    return files_set, dirs_set, stats, scan_time, ignored_count
 
 def format_count(n):
     return f"{n:,}"
 
 def main():
     parser = argparse.ArgumentParser(
-        description="High-performance parallel directory comparison tool using fastcount."
+        description="High-performance parallel directory comparison tool using fastcount with wildcard ignore filters."
     )
     parser.add_argument("src", help="Source directory path (SRC)")
     parser.add_argument("dest", help="Destination directory path (DEST)")
@@ -119,6 +188,23 @@ def main():
     )
     parser.set_defaults(mode="all")
 
+    # Ignore options
+    parser.add_argument(
+        "-i", "--ignore",
+        type=str, default=None,
+        help="Comma-separated wildcard ignore patterns applied to both SRC and DEST (e.g. '*.tmp,*/cache/*,*this*')"
+    )
+    parser.add_argument(
+        "--src-ignore", "--src_ignore",
+        type=str, default=None,
+        help="Comma-separated wildcard ignore patterns applied only to SRC (e.g. '/path/*/this,*.log')"
+    )
+    parser.add_argument(
+        "--dst-ignore", "--dst_ignore", "--dest-ignore", "--dest_ignore",
+        type=str, default=None,
+        help="Comma-separated wildcard ignore patterns applied only to DEST (e.g. '*/backup/*,.DS_Store')"
+    )
+
     parser.add_argument("-s", "--save-diffs", type=str, default=None,
                         help="Directory to save full difference lists (missing_from_dest.txt, extra_in_dest.txt, etc.)")
     parser.add_argument("-m", "--max-display", type=int, default=100,
@@ -130,19 +216,40 @@ def main():
     dest_root = os.path.abspath(os.path.expanduser(args.dest))
     uid = resolve_uid(args.owner)
 
+    # Initialize Path Filters
+    src_patterns = []
+    if args.ignore:
+        src_patterns.append(args.ignore)
+    if args.src_ignore:
+        src_patterns.append(args.src_ignore)
+    src_filter = PathFilter(src_patterns, root_dir=src_root)
+
+    dest_patterns = []
+    if args.ignore:
+        dest_patterns.append(args.ignore)
+    if args.dst_ignore:
+        dest_patterns.append(args.dst_ignore)
+    dest_filter = PathFilter(dest_patterns, root_dir=dest_root)
+
     print(f"\n[1/3] Scanning Source (SRC): {src_root} ...", flush=True)
-    src_files, src_dirs, src_stats, src_time = scan_directory(
-        src_root, threads=args.threads, uid=uid, progress_flag=args.progress, mode=args.mode
+    if src_filter:
+        print(f"      Ignore filters: {src_filter.summary()}", flush=True)
+    src_files, src_dirs, src_stats, src_time, src_ignored = scan_directory(
+        src_root, threads=args.threads, uid=uid, progress_flag=args.progress, mode=args.mode, path_filter=src_filter
     )
     src_total = len(src_files) + len(src_dirs)
-    print(f"      Found {src_total:,} items ({len(src_files):,} files, {len(src_dirs):,} folders) in {src_time:.3f}s", flush=True)
+    ignored_info = f", {src_ignored:,} ignored" if src_ignored else ""
+    print(f"      Found {src_total:,} items ({len(src_files):,} files, {len(src_dirs):,} folders{ignored_info}) in {src_time:.3f}s", flush=True)
 
     print(f"\n[2/3] Scanning Destination (DEST): {dest_root} ...", flush=True)
-    dest_files, dest_dirs, dest_stats, dest_time = scan_directory(
-        dest_root, threads=args.threads, uid=uid, progress_flag=args.progress, mode=args.mode
+    if dest_filter:
+        print(f"      Ignore filters: {dest_filter.summary()}", flush=True)
+    dest_files, dest_dirs, dest_stats, dest_time, dest_ignored = scan_directory(
+        dest_root, threads=args.threads, uid=uid, progress_flag=args.progress, mode=args.mode, path_filter=dest_filter
     )
     dest_total = len(dest_files) + len(dest_dirs)
-    print(f"      Found {dest_total:,} items ({len(dest_files):,} files, {len(dest_dirs):,} folders) in {dest_time:.3f}s", flush=True)
+    ignored_info_dest = f", {dest_ignored:,} ignored" if dest_ignored else ""
+    print(f"      Found {dest_total:,} items ({len(dest_files):,} files, {len(dest_dirs):,} folders{ignored_info_dest}) in {dest_time:.3f}s", flush=True)
 
     print(f"\n[3/3] Comparing relative directory structures ...", flush=True)
     t_cmp = time.perf_counter()
@@ -170,7 +277,11 @@ def main():
     print("DIRECTORY COMPARISON SUMMARY")
     print("=" * 80)
     print(f"  Source (SRC):       {src_root}")
+    if src_filter:
+        print(f"    - Ignored:        {src_filter.summary()} ({src_ignored:,} items skipped)")
     print(f"  Destination (DEST): {dest_root}")
+    if dest_filter:
+        print(f"    - Ignored:        {dest_filter.summary()} ({dest_ignored:,} items skipped)")
     print(f"  Elapsed Time:       {total_elapsed:.3f}s (SRC: {src_time:.3f}s, DEST: {dest_time:.3f}s, Compare: {cmp_time:.3f}s)")
     print("-" * 80)
     print(f"  {'Category':<32} {'Total':>12} {'Files':>12} {'Folders':>12}")
@@ -223,7 +334,11 @@ def main():
 
         with open(summary_path, "w", encoding="utf-8") as f:
             f.write(f"Source (SRC):       {src_root}\n")
+            if src_filter:
+                f.write(f"  - Ignored:        {src_filter.summary()} ({src_ignored} items skipped)\n")
             f.write(f"Destination (DEST): {dest_root}\n")
+            if dest_filter:
+                f.write(f"  - Ignored:        {dest_filter.summary()} ({dest_ignored} items skipped)\n")
             f.write(f"Total in SRC:       {src_total} (Files: {len(src_files)}, Folders: {len(src_dirs)})\n")
             f.write(f"Total in DEST:      {dest_total} (Files: {len(dest_files)}, Folders: {len(dest_dirs)})\n")
             f.write(f"Present in BOTH:    {common_total} (Files: {len(common_files)}, Folders: {len(common_dirs)})\n")
