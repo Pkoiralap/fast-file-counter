@@ -4,6 +4,7 @@
 #include <Python.h>
 #include <dirent.h>
 #include <fcntl.h>
+#include <fnmatch.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -29,6 +30,7 @@ struct linux_dirent64 {
 
 #define INITIAL_QUEUE_CAPACITY 262144
 #define THREAD_BUF_SIZE (64 * 1024)
+#define MAX_IGNORE_PATTERNS 256
 
 typedef struct {
     char *path;
@@ -54,16 +56,59 @@ typedef struct {
 WorkQueue g_queue;
 atomic_long g_total_files = 0;
 atomic_long g_total_dirs = 0;
+atomic_long g_total_ignored = 0;
 uid_t g_target_uid = (uid_t)-1;
 int g_num_threads = 1;
 int g_show_progress = 0;
 int g_list_mode = 0;
-int g_dump_type = 0; // 0 = files only (default), 1 = directories only, 2 = all, 3 = tagged (F\t or D\t)
+int g_dump_type = 0; // 0 = files only (default), 1 = directories only, 2 = all, 3 = tagged
 int g_out_fd = -1;
 atomic_int g_done = 0;
 pthread_mutex_t g_prog_lock = PTHREAD_MUTEX_INITIALIZER;
 pthread_cond_t g_prog_cond = PTHREAD_COND_INITIALIZER;
 pthread_mutex_t g_out_lock = PTHREAD_MUTEX_INITIALIZER;
+
+char *g_ignore_patterns[MAX_IGNORE_PATTERNS];
+int g_num_ignores = 0;
+
+static void init_ignore_patterns(const char *ignore_str) {
+    g_num_ignores = 0;
+    if (!ignore_str || strlen(ignore_str) == 0) return;
+
+    char *copy = strdup(ignore_str);
+    char *token = strtok(copy, ",");
+    while (token != NULL && g_num_ignores < MAX_IGNORE_PATTERNS) {
+        while (*token == ' ' || *token == '\t') token++;
+        char *end = token + strlen(token) - 1;
+        while (end > token && (*end == ' ' || *end == '\t')) {
+            *end = '\0';
+            end--;
+        }
+        if (strlen(token) > 0) {
+            g_ignore_patterns[g_num_ignores++] = strdup(token);
+        }
+        token = strtok(NULL, ",");
+    }
+    free(copy);
+}
+
+static void free_ignore_patterns(void) {
+    for (int i = 0; i < g_num_ignores; i++) {
+        free(g_ignore_patterns[i]);
+        g_ignore_patterns[i] = NULL;
+    }
+    g_num_ignores = 0;
+}
+
+static inline int is_path_ignored(const char *child_path, const char *d_name) {
+    if (g_num_ignores == 0) return 0;
+    for (int i = 0; i < g_num_ignores; i++) {
+        const char *pat = g_ignore_patterns[i];
+        if (fnmatch(pat, child_path, 0) == 0) return 1;
+        if (fnmatch(pat, d_name, 0) == 0) return 1;
+    }
+    return 0;
+}
 
 void queue_init(WorkQueue *q, int initial_capacity) {
     q->capacity = initial_capacity;
@@ -218,6 +263,16 @@ void process_dir(const char *dir_path, ThreadWriteBuf *tb) {
                 continue;
             }
 
+            char child_path[4096];
+            snprintf(child_path, sizeof(child_path), "%s/%s", 
+                     strcmp(dir_path, "/") == 0 ? "" : dir_path, d->d_name);
+
+            // Check wildcard ignore patterns natively in C
+            if (is_path_ignored(child_path, d->d_name)) {
+                atomic_fetch_add(&g_total_ignored, 1);
+                continue;
+            }
+
             int is_dir = (d->d_type == DT_DIR);
 
             if (d->d_type == DT_UNKNOWN) {
@@ -226,10 +281,6 @@ void process_dir(const char *dir_path, ThreadWriteBuf *tb) {
                     is_dir = S_ISDIR(st.st_mode);
                 }
             }
-
-            char child_path[4096];
-            snprintf(child_path, sizeof(child_path), "%s/%s", 
-                     strcmp(dir_path, "/") == 0 ? "" : dir_path, d->d_name);
 
             // Construct full path for child directory queuing
             if (is_dir) {
@@ -279,6 +330,16 @@ void process_dir(const char *dir_path, ThreadWriteBuf *tb) {
             continue;
         }
 
+        char child_path[4096];
+        snprintf(child_path, sizeof(child_path), "%s/%s", 
+                 strcmp(dir_path, "/") == 0 ? "" : dir_path, entry->d_name);
+
+        // Check wildcard ignore patterns natively in C
+        if (is_path_ignored(child_path, entry->d_name)) {
+            atomic_fetch_add(&g_total_ignored, 1);
+            continue;
+        }
+
         int is_dir = (entry->d_type == DT_DIR);
 
         if (entry->d_type == DT_UNKNOWN) {
@@ -287,10 +348,6 @@ void process_dir(const char *dir_path, ThreadWriteBuf *tb) {
                 is_dir = S_ISDIR(st.st_mode);
             }
         }
-
-        char child_path[4096];
-        snprintf(child_path, sizeof(child_path), "%s/%s", 
-                 strcmp(dir_path, "/") == 0 ? "" : dir_path, entry->d_name);
 
         // Construct full path for child directory queuing
         if (is_dir) {
@@ -381,10 +438,11 @@ static PyObject* py_count_files(PyObject* self, PyObject* args, PyObject* keywds
     int list_files = 0;
     const char* output_file = NULL;
     const char* type_str = NULL;
+    const char* ignore_str = NULL;
 
-    static char *kwlist[] = {"path", "threads", "uid", "progress", "list", "output_file", "type", NULL};
+    static char *kwlist[] = {"path", "threads", "uid", "progress", "list", "output_file", "type", "ignore", NULL};
 
-    if (!PyArg_ParseTupleAndKeywords(args, keywds, "s|ilppzz", kwlist, &path, &num_threads, &target_uid, &show_progress, &list_files, &output_file, &type_str)) {
+    if (!PyArg_ParseTupleAndKeywords(args, keywds, "s|ilppzzz", kwlist, &path, &num_threads, &target_uid, &show_progress, &list_files, &output_file, &type_str, &ignore_str)) {
         return NULL;
     }
 
@@ -401,6 +459,8 @@ static PyObject* py_count_files(PyObject* self, PyObject* args, PyObject* keywds
         PyErr_SetString(PyExc_ValueError, "Invalid type option. Choose 'f' (files), 'd' (folders), 'all', or 'tagged'.");
         return NULL;
     }
+
+    init_ignore_patterns(ignore_str);
 
     // Raise process file descriptor limit
     struct rlimit rl;
@@ -425,6 +485,7 @@ static PyObject* py_count_files(PyObject* self, PyObject* args, PyObject* keywds
         } else {
             g_out_fd = open(output_file, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
             if (g_out_fd < 0) {
+                free_ignore_patterns();
                 PyErr_SetFromErrno(PyExc_OSError);
                 return NULL;
             }
@@ -446,6 +507,7 @@ static PyObject* py_count_files(PyObject* self, PyObject* args, PyObject* keywds
     g_show_progress = show_progress;
     atomic_store(&g_total_files, 0);
     atomic_store(&g_total_dirs, 0);
+    atomic_store(&g_total_ignored, 0);
     atomic_store(&g_done, 0);
 
     queue_init(&g_queue, INITIAL_QUEUE_CAPACITY);
@@ -454,7 +516,10 @@ static PyObject* py_count_files(PyObject* self, PyObject* args, PyObject* keywds
     // If listing and dump_type includes directories, write the root directory entry
     if (g_list_mode && (g_dump_type == 1 || g_dump_type == 2 || g_dump_type == 3)) {
         int include_root = 1;
-        if (g_target_uid != (uid_t)-1) {
+        if (is_path_ignored(path, path)) {
+            include_root = 0;
+        }
+        if (include_root && g_target_uid != (uid_t)-1) {
             struct stat st;
             if (lstat(path, &st) == 0) {
                 if (st.st_uid != g_target_uid) {
@@ -509,20 +574,24 @@ static PyObject* py_count_files(PyObject* self, PyObject* args, PyObject* keywds
         g_out_fd = -1;
     }
 
+    free_ignore_patterns();
+
     long total_files = atomic_load(&g_total_files);
     long total_dirs = atomic_load(&g_total_dirs);
+    long total_ignored = atomic_load(&g_total_ignored);
     long total_entries = total_files + total_dirs;
 
     PyObject* res_dict = PyDict_New();
     PyDict_SetItemString(res_dict, "files", PyLong_FromLong(total_files));
     PyDict_SetItemString(res_dict, "dirs", PyLong_FromLong(total_dirs));
     PyDict_SetItemString(res_dict, "total", PyLong_FromLong(total_entries));
+    PyDict_SetItemString(res_dict, "ignored", PyLong_FromLong(total_ignored));
 
     return res_dict;
 }
 
 static PyMethodDef FastCountMethods[] = {
-    {"count_files", (PyCFunction)py_count_files, METH_VARARGS | METH_KEYWORDS, "Parallel recursive file count and path dumper"},
+    {"count_files", (PyCFunction)py_count_files, METH_VARARGS | METH_KEYWORDS, "Parallel recursive file count and path dumper with wildcard ignore filters"},
     {NULL, NULL, 0, NULL}
 };
 
