@@ -5,13 +5,13 @@ A blazing-fast, multithreaded recursive directory traversal and file counting to
 Calling it just fast is an understatement. Here is an example of it counting almost 10Mil files in just over 30s.
 ```
 (.venv) prasannakoirala@Prasannas-MacBook-Pro-258 fast_file_count % python fastcount.py / -t 8 -p 
-[Progress] Counted 1662063 entries (1339003 files, 323060 folders) [332412 entries/sec]
-[Progress] Counted 3102507 entries (2558820 files, 543687 folders) [288088 entries/sec]
-[Progress] Counted 4546325 entries (3827583 files, 718742 folders) [288763 entries/sec]
-[Progress] Counted 5983603 entries (5106868 files, 876735 folders) [287455 entries/sec]
-[Progress] Counted 7250787 entries (6231526 files, 1019261 folders) [253436 entries/sec]
-[Progress] Counted 8375269 entries (7230132 files, 1145137 folders) [224896 entries/sec]
-[Progress] Counted 9418223 entries (8039887 files, 1378336 folders) [208590 entries/sec]
+[Progress] Counted 1662063 entries (1339003 files, 323060 folders) [Queue: 8420] [332412 entries/sec]
+[Progress] Counted 3102507 entries (2558820 files, 543687 folders) [Queue: 12510] [288088 entries/sec]
+[Progress] Counted 4546325 entries (3827583 files, 718742 folders) [Queue: 15320] [288763 entries/sec]
+[Progress] Counted 5983603 entries (5106868 files, 876735 folders) [Queue: 11200] [287455 entries/sec]
+[Progress] Counted 7250787 entries (6231526 files, 1019261 folders) [Queue: 6340] [253436 entries/sec]
+[Progress] Counted 8375269 entries (7230132 files, 1145137 folders) [Queue: 2410] [224896 entries/sec]
+[Progress] Counted 9418223 entries (8039887 files, 1378336 folders) [Queue: 310] [208590 entries/sec]
 
 Final Count:
   Files:   8,284,344
@@ -233,8 +233,8 @@ python3 fastcount.py /data/dataset -t 16 -p
 ```
 *Output Example:*
 ```text
-[Progress] Counted 2,289,656 entries (1,969,420 files, 320,236 folders) [457,931 entries/sec]
-[Progress] Counted 2,778,174 entries (2,428,514 files, 349,660 folders) [97,703 entries/sec]
+[Progress] Counted 2,289,656 entries (1,969,420 files, 320,236 folders) [Queue: 3,420] [457,931 entries/sec]
+[Progress] Counted 2,778,174 entries (2,428,514 files, 349,660 folders) [Queue: 120] [97,703 entries/sec]
 
 Final Count:
   Files:   2,428,554

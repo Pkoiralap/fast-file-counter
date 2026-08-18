@@ -421,8 +421,10 @@ void* progress_thread(void* arg) {
         long diff = current_total - last_count;
         double rate = diff / 5.0;
 
-        fprintf(prog_stream, "[Progress] Counted %ld entries (%ld files, %ld folders) [%ld entries/sec]\n", 
-               current_total, current_files, current_dirs, (long)rate);
+        int q_count = g_queue.count;
+
+        fprintf(prog_stream, "[Progress] Counted %ld entries (%ld files, %ld folders) [Queue: %d] [%ld entries/sec]\n", 
+               current_total, current_files, current_dirs, q_count, (long)rate);
         fflush(prog_stream);
 
         last_count = current_total;
